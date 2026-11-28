@@ -1,9 +1,18 @@
 name: CI
 
+# Todo PR: lint, tipos, formatação, testes e build.
+# Push na main: o mesmo, e depois o deploy do site estático (frontend/out/) no
+# VPS da Hostinger por rsync. O deploy só roda quando a variável
+# de repositório VPS_DEPLOY = "true" (ligada na virada; ver deploy/README.md).
+
 on:
   push:
     branches: [main]
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
   frontend:
@@ -24,3 +33,65 @@ jobs:
       - run: npm run format:check
       - run: npm test
       - run: npm run build
+      - name: Guardar o site gerado
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@v4
+        with:
+          name: site
+          path: frontend/out/
+          retention-days: 7
+          if-no-files-found: error
+
+  deploy:
+    name: Deploy (VPS)
+    needs: frontend
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request' && vars.VPS_DEPLOY == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # Nunca dois deploys ao mesmo tempo; um push novo espera o anterior terminar.
+    concurrency:
+      group: deploy-vps
+      cancel-in-progress: false
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: site
+          path: site
+
+      - name: Configurar SSH
+        env:
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$VPS_SSH_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          # Chave do host fixada (sem ssh-keyscan: não confia no primeiro contato)
+          printf '%s\n' "$VPS_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      # Na VPS a chave só pode rodar `rrsync -wo /var/www/gloubapp/site`: o
+      # destino "/" é a raiz desse diretório, e nada fora dele é acessível.
+      # --delay-updates troca os arquivos todos de uma vez no fim da cópia.
+      - name: Enviar para o VPS
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_PORT: ${{ secrets.VPS_PORT }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+        run: |
+          rsync -rlptz --chmod=D755,F644 --delete-delay --delay-updates --stats \
+            -e "ssh -i $HOME/.ssh/deploy_key -p $VPS_PORT -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes" \
+            site/ "$VPS_USER@$VPS_HOST:/"
+
+      # Confere direto no VPS (ignora DNS/cache) que o HTML no ar é deste build.
+      - name: Conferir o site no ar
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+        run: |
+          chunk=$(grep -oE '/_next/static/chunks/[^"]+\.js' site/index.html | head -1)
+          test -n "$chunk"
+          html=$(curl -fsS --retry 3 --resolve "www.gloubapp.com:443:$VPS_HOST" https://www.gloubapp.com/)
+          if ! printf '%s' "$html" | grep -qF "$chunk"; then
+            echo "O HTML servido não é deste build (esperava $chunk)."; exit 1
+          fi
+          curl -fsS -o /dev/null --resolve "www.gloubapp.com:443:$VPS_HOST" "https://www.gloubapp.com$chunk"
+          echo "Deploy conferido: www.gloubapp.com serve este build."

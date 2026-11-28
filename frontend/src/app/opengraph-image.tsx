@@ -4,6 +4,8 @@ import { ImageResponse } from "next/og"
 export const alt = "Guilherme Louback — Transformo ideias em sites e aplicativos"
 export const size = { width: 1200, height: 630 }
 export const contentType = "image/png"
+// `output: "export"`: a imagem é gerada uma vez no build.
+export const dynamic = "force-static"
 
 export default function OpengraphImage() {
 	return new ImageResponse(

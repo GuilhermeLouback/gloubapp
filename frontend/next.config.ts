@@ -1,7 +1,11 @@
 import type { NextConfig } from "next"
 
-// Todas as imagens são locais (public/). SVGs são servidos sem otimização
-// automaticamente pelo next/image; fotos passam pelo otimizador.
-const nextConfig: NextConfig = {}
+// Site 100% estático: `next build` gera `out/` (HTML/CSS/JS puros), servido
+// pelo Nginx no VPS. Sem servidor Node, não há otimizador de imagens; as poucas
+// imagens de public/ já são leves e vão como estão.
+const nextConfig: NextConfig = {
+	output: "export",
+	images: { unoptimized: true },
+}
 
 export default nextConfig
